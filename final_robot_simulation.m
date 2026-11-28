@@ -3,643 +3,837 @@ clc;
 clear;
 close all;
 
-%% ==========================================
-%  3 DOF ROBOTIC MANIPULATOR
-%  FINAL OPTIMIZED PICK AND PLACE SIMULATION
-%  MATLAB R2026a
-%  ELBOW-UP CONFIGURATION
-%  TARGET DURATION: 9 SECONDS
-%% ==========================================
+%% =========================================================
+%  DESIGN, MODELLING AND SIMULATION OF A 3-DOF ROBOTIC ARM
+%
+%  1. D-H Modelling
+%  2. Forward Kinematics
+%  3. Inverse Kinematics
+%  4. Cubic Trajectory Planning
+%  5. Autonomous Pick and Place
+%  6. 3D Robot Animation
+%  7. Position Accuracy Verification
+%  8. Joint Position, Velocity and Acceleration Graphs
+%% =========================================================
 
 %% 1. ROBOT PARAMETERS
 
-L1 = 0.30;
-L2 = 0.25;
-L3 = 0.15;
-H  = 0.15;
+L1 = 0.30;       % First arm link (m)
+L2 = 0.25;       % Second arm link (m)
+L3 = 0.15;       % End-effector extension (m)
+H  = 0.15;       % Shoulder height (m)
 
-B = L2 + L3;
+cubeSize = 0.05;
 
-cubeSize = 0.08;
+positionTolerance = 1;   % Accuracy requirement in mm
 
-%% 2. ANIMATION SETTINGS
+fprintf('\n============================================\n');
+fprintf('       3-DOF ROBOTIC MANIPULATOR\n');
+fprintf('============================================\n');
 
-samples = 30;
+fprintf('\nRobot dimensions:\n');
+fprintf('L1 = %.2f m\n',L1);
+fprintf('L2 = %.2f m\n',L2);
+fprintf('L3 = %.2f m\n',L3);
+fprintf('H  = %.2f m\n',H);
 
-segmentDurations = [1.2 1.0 1.0 2.0 1.0 0.8 2.0];
+%% 2. DENAVIT-HARTENBERG PARAMETERS
 
-totalDuration = sum(segmentDurations);
+% Standard D-H convention:
+% A = RotZ(theta)*TransZ(d)*TransX(a)*RotX(alpha)
+%
+% Joint    theta     d      a       alpha
+%   1       q1       H      0       pi/2
+%   2       q2       0      L1      0
+%   3       q3       0      L2      0
+%
+% Tool extension = L3
 
-fprintf("TARGET ANIMATION TIME: %.2f seconds\n", ...
-    totalDuration);
+DH = [
+    0 H  0  pi/2;
+    0 0  L1 0;
+    0 0  L2 0
+];
 
-%% 3. HOME AND PICK/PLACE POSITIONS
+fprintf('\nD-H Parameter Table:\n');
+
+disp(array2table(DH, ...
+    'VariableNames',{'Theta','d','a','Alpha'}));
+
+%% 3. HOME POSITION
+
+% All three joints at zero angle
 
 qHome = [0 0 0];
 
-homePosition = [L1+B, 0, H];
+homeTarget = forwardKinematics(qHome,DH,L3);
 
-approachPick = [0.55 0.10 0.25];
+fprintf('\nHome position:\n');
+fprintf('X = %.4f m\n',homeTarget(1));
+fprintf('Y = %.4f m\n',homeTarget(2));
+fprintf('Z = %.4f m\n',homeTarget(3));
 
-pick = [0.55 0.10 0.08];
+%% 4. PICK AND PLACE TARGETS
 
-lift = [0.55 0.10 0.25];
+% Home -> Approach Pick -> Pick -> Lift
+% -> Above Place -> Place -> Retreat -> Home
+
+approachPick = [0.55  0.10 0.25];
+
+pickPosition = [0.55  0.10 0.08];
+
+liftPosition = [0.55  0.10 0.25];
 
 abovePlace = [0.35 -0.25 0.25];
 
-place = [0.35 -0.25 0.08];
+placePosition = [0.35 -0.25 0.08];
 
-retreat = abovePlace;
-
-%% 4. WAYPOINTS
+retreatPosition = [0.35 -0.25 0.25];
 
 targets = [
-    homePosition;
+    homeTarget;
     approachPick;
-    pick;
-    lift;
+    pickPosition;
+    liftPosition;
     abovePlace;
-    place;
-    retreat;
-    homePosition
+    placePosition;
+    retreatPosition;
+    homeTarget
 ];
 
-%% 5. INVERSE KINEMATICS
+targetNames = {
+    'Home';
+    'Approach Pick';
+    'Pick';
+    'Lift';
+    'Above Place';
+    'Place';
+    'Retreat';
+    'Return Home'
+};
 
-qWaypoints = zeros(8,3);
+%% 5. ANALYTICAL INVERSE KINEMATICS
 
-qWaypoints(1,:) = qHome;
-qWaypoints(8,:) = qHome;
+% The effective second link is L2 + L3.
+% The negative elbow angle selects the configuration
+% that keeps the elbow above the ground for these targets.
 
-for i = 2:7
+jointTargets = zeros(size(targets,1),3);
 
-    qWaypoints(i,:) = solveIK( ...
-        targets(i,:),L1,B,H);
+fprintf('\n============================================\n');
+fprintf('         INVERSE KINEMATICS\n');
+fprintf('============================================\n');
 
-end
+for k = 1:size(targets,1)
 
-disp("==================================");
-disp("ROBOT JOINT CONFIGURATIONS");
-disp("==================================");
+    % Explicitly preserve the exact home configuration
+    % at the beginning and end of the sequence.
 
+    if k == 1 || k == size(targets,1)
 
-disp(array2table( ...
-    rad2deg(qWaypoints), ...
-    'VariableNames', ...
-    {'Joint1','Joint2','Joint3'}));
+        qSolution = qHome;
 
+    else
 
-%% 6. CHECK THAT ROBOT STAYS ABOVE FLOOR
-
-minimumHeight = inf;
-
-for segment = 1:7
-
-    for j = 1:100
-
-        s = (j-1)/99;
-
-        h = 3*s^2-2*s^3;
-
-        q = qWaypoints(segment,:) ...
-            + h*(qWaypoints(segment+1,:) ...
-            -qWaypoints(segment,:));
-
-        P = jointPositions(q,L1,L2,L3,H);
-
-        minimumHeight = min( ...
-            minimumHeight,min(P(:,3)));
+        qSolution = solveIK( ...
+            targets(k,:),H,L1,L2,L3);
 
     end
 
+    jointTargets(k,:) = qSolution;
+
+    calculatedPosition = forwardKinematics( ...
+        qSolution,DH,L3);
+
+    errorMM = norm(calculatedPosition-targets(k,:))*1000;
+
+    fprintf('\n%s:\n',targetNames{k});
+
+    fprintf('Desired position:    %.4f %.4f %.4f m\n', ...
+        targets(k,1),targets(k,2),targets(k,3));
+
+    fprintf('Calculated position: %.4f %.4f %.4f m\n', ...
+        calculatedPosition(1), ...
+        calculatedPosition(2), ...
+        calculatedPosition(3));
+
+    fprintf('Position error: %.6f mm\n',errorMM);
+
+    if errorMM > positionTolerance
+        error('Position accuracy requirement not satisfied.');
+    end
 end
 
-fprintf("MINIMUM ROBOT JOINT HEIGHT: %.4f m\n", ...
-    minimumHeight);
+fprintf('\nAll target positions passed the 1 mm accuracy check.\n');
 
-if minimumHeight < -1e-8
-    error("Robot trajectory goes below the floor!");
+%% 6. FORWARD KINEMATICS VERIFICATION
+
+fprintf('\n============================================\n');
+fprintf('        FORWARD KINEMATICS\n');
+fprintf('============================================\n');
+
+for k = 1:size(jointTargets,1)
+
+    p = forwardKinematics(jointTargets(k,:),DH,L3);
+
+    fprintf('%s: X=%.4f, Y=%.4f, Z=%.4f m\n', ...
+        targetNames{k},p(1),p(2),p(3));
 end
 
-%% 7. CREATE FIGURE
+%% 7. HOMOGENEOUS TRANSFORMATION MATRIX
 
-fig = figure( ...
-    "Name","FINAL 3 DOF ROBOTIC MANIPULATOR", ...
-    "Color","white", ...
-    "Position",[80 50 1150 780]);
+T = transformationMatrix(qHome,DH,L3);
 
-ax = axes(fig);
+fprintf('\nTransformation matrix at home:\n');
+disp(T);
 
-hold(ax,"on");
+%% 8. TRAJECTORY SETTINGS
 
-grid(ax,"on");
+% Total planned duration = 9 seconds
 
-axis(ax,"equal");
+segmentDuration = [1.5 1.0 1.0 1.5 1.0 1.0 2.0];
 
-xlim(ax,[-0.20 0.85]);
-ylim(ax,[-0.50 0.50]);
-zlim(ax,[0 0.75]);
+samplesPerSegment = 60;
 
-xlabel(ax,"X Position (m)");
-ylabel(ax,"Y Position (m)");
-zlabel(ax,"Z Position (m)");
+totalTime = [];
+allAngles = [];
+allVelocity = [];
+allAcceleration = [];
 
-view(ax,135,25);
+timeOffset = 0;
 
-set(ax,"FontSize",11);
+%% 9. CREATE 3D SIMULATION ENVIRONMENT
 
-%% 8. DRAW BLACK CYLINDRICAL BASE
+figure('Name','3-DOF Robot Simulation', ...
+    'Color','w','Position',[80 80 1100 750]);
 
-[Xb,Yb,Zb] = cylinder(0.09,32);
+ax = axes;
 
-surf(ax,Xb,Yb,Zb*H, ...
-    "FaceColor",[0.12 0.13 0.17], ...
-    "EdgeColor","none");
+hold(ax,'on');
+grid(ax,'on');
+axis(ax,'equal');
 
-%% 9. INITIAL ROBOT POSITION
+xlabel('X (m)');
+ylabel('Y (m)');
+zlabel('Z (m)');
 
-P = jointPositions(qHome,L1,L2,L3,H);
+title('Autonomous 3-DOF Robotic Manipulator');
 
-%% 10. CREATE ROBOT LINKS
+xlim([-0.15 0.85]);
+ylim([-0.55 0.55]);
+zlim([0 0.75]);
 
-% Orange link
+view(45,25);
 
-hLink(1) = createCylinderBetween( ...
-    ax,P(2,:),P(3,:), ...
-    0.035,[0.88 0.53 0.20]);
+% Ground plane
 
-% Green link
+[Xg,Yg] = meshgrid(-0.2:0.1:0.9,-0.6:0.1:0.6);
 
-hLink(2) = createCylinderBetween( ...
-    ax,P(3,:),P(4,:), ...
-    0.032,[0.12 0.57 0.43]);
+surf(Xg,Yg,zeros(size(Xg)), ...
+    'FaceColor',[0.88 0.88 0.88], ...
+    'EdgeColor',[0.75 0.75 0.75]);
 
-% Blue link
+% Black cylindrical base
 
-hLink(3) = createCylinderBetween( ...
-    ax,P(4,:),P(5,:), ...
-    0.030,[0.12 0.38 0.82]);
+[bx,by,bz] = cylinder(0.10,40);
 
-%% 11. CREATE RED SPHERICAL JOINTS
+bz = bz*0.06;
 
-[sx,sy,sz] = sphere(16);
+surf(bx,by,bz, ...
+    'FaceColor',[0.08 0.08 0.08], ...
+    'EdgeColor','none');
 
-jointRadius = 0.045;
+%% 10. CREATE CUBE
 
-hJoint = gobjects(4,1);
-
-for k = 1:4
-
-    c = P(k+1,:);
-
-    hJoint(k) = surf(ax, ...
-        c(1)+jointRadius*sx, ...
-        c(2)+jointRadius*sy, ...
-        c(3)+jointRadius*sz, ...
-        "FaceColor",[0.78 0.20 0.20], ...
-        "EdgeColor","none");
-
-end
-
-%% 12. CREATE TWO-FINGER GRIPPER
-
-p4 = P(5,:);
-
-openSpacing = 0.065;
-closedSpacing = 0.043;
-
-lateral = [0 1 0];
-
-f1 = p4+openSpacing*lateral;
-f2 = p4-openSpacing*lateral;
-
-f1end = f1+[0 0 -0.07];
-f2end = f2+[0 0 -0.07];
-
-hFinger1 = createCylinderBetween( ...
-    ax,f1,f1end,0.009,[0.15 0.15 0.18]);
-
-hFinger2 = createCylinderBetween( ...
-    ax,f2,f2end,0.009,[0.15 0.15 0.18]);
-
-hBridge = createCylinderBetween( ...
-    ax,f1,f2,0.009,[0.35 0.35 0.38]);
-
-%% 13. CREATE RED CUBE
-
-cubeCenter = [pick(1),pick(2),cubeSize/2];
-
-cubeFaces = [
-    1 2 3 4;
-    5 6 7 8;
-    1 2 6 5;
-    2 3 7 6;
-    3 4 8 7;
-    4 1 5 8
+cubeInitialPosition = [
+    pickPosition(1), ...
+    pickPosition(2), ...
+    cubeSize/2
 ];
 
-hCube = patch(ax, ...
-    "Vertices",cubeVertices(cubeCenter,cubeSize), ...
-    "Faces",cubeFaces, ...
-    "FaceColor",[0.90 0.12 0.10], ...
-    "EdgeColor","black", ...
-    "LineWidth",1.5);
+cubeHandle = drawCube(cubeInitialPosition,cubeSize);
 
-%% 14. PICKUP AND DROP ZONES
+% Pick marker
 
-a = linspace(0,2*pi,60);
+plot3(pickPosition(1),pickPosition(2),0.01, ...
+    'go','MarkerFaceColor','g','MarkerSize',10);
 
-plot3(ax, ...
-    pick(1)+0.07*cos(a), ...
-    pick(2)+0.07*sin(a), ...
-    zeros(size(a))+0.003, ...
-    "g--","LineWidth",1.5);
+% Place marker
 
-plot3(ax, ...
-    place(1)+0.07*cos(a), ...
-    place(2)+0.07*sin(a), ...
-    zeros(size(a))+0.003, ...
-    "b--","LineWidth",1.5);
+plot3(placePosition(1),placePosition(2),0.01, ...
+    'mo','MarkerFaceColor','m','MarkerSize',10);
 
-text(ax,pick(1),pick(2),0.01, ...
-    "PICKUP","Color","green", ...
-    "FontWeight","bold");
+text(pickPosition(1),pickPosition(2),0.04,' PICK');
+text(placePosition(1),placePosition(2),0.04,' PLACE');
 
-text(ax,place(1),place(2),0.01, ...
-    "DROP","Color","blue", ...
-    "FontWeight","bold");
+%% 11. INITIAL ROBOT GRAPHICS
 
-%% 15. LIGHTING
+q = jointTargets(1,:);
 
-camlight(ax,"headlight");
+[P0,P1,P2,P3] = robotPoints(q,DH,L3);
 
-lighting(ax,"gouraud");
+% Orange first link
 
-material(ax,"dull");
+link1 = plot3([P0(1) P1(1)], ...
+    [P0(2) P1(2)], ...
+    [P0(3) P1(3)], ...
+    'Color',[1 0.45 0.05], ...
+    'LineWidth',10);
 
-%% 16. START ANIMATION
+% Green second link
 
-disp("==================================");
-disp("STARTING PICK AND PLACE");
-disp("==================================");
+link2 = plot3([P1(1) P2(1)], ...
+    [P1(2) P2(2)], ...
+    [P1(3) P2(3)], ...
+    'Color',[0.1 0.7 0.2], ...
+    'LineWidth',9);
 
-animationClock = tic;
+% Blue third link
 
-elapsedBefore = 0;
+link3 = plot3([P2(1) P3(1)], ...
+    [P2(2) P3(2)], ...
+    [P2(3) P3(3)], ...
+    'Color',[0.1 0.35 1], ...
+    'LineWidth',8);
 
-for segment = 1:7
+% Red spherical joints
 
-    qStart = qWaypoints(segment,:);
+joints = scatter3( ...
+    [P0(1) P1(1) P2(1) P3(1)], ...
+    [P0(2) P1(2) P2(2) P3(2)], ...
+    [P0(3) P1(3) P2(3) P3(3)], ...
+    120,'r','filled');
 
-    qEnd = qWaypoints(segment+1,:);
+% Two-finger gripper
 
-    for j = 1:samples
+[finger1,finger2] = drawGripper(P3,q,0.04);
 
-        %% CUBIC INTERPOLATION
+%% 12. AUTONOMOUS PICK AND PLACE ANIMATION
 
-        s = (j-1)/(samples-1);
+fprintf('\n============================================\n');
+fprintf('       SIMULATION STARTED\n');
+fprintf('============================================\n');
 
-        h = 3*s^2-2*s^3;
+for segment = 1:size(jointTargets,1)-1
 
-        q = qStart+h*(qEnd-qStart);
+    qStart = jointTargets(segment,:);
+    qEnd = jointTargets(segment+1,:);
 
-        %% FORWARD KINEMATICS
+    duration = segmentDuration(segment);
 
-        P = jointPositions(q,L1,L2,L3,H);
+    t = linspace(0,duration,samplesPerSegment);
 
-        p4 = P(5,:);
+    s = t/duration;
 
-        %% GRIPPER CONTROL
+    % Cubic trajectory equation:
+    % q(t) = q0 + (qf-q0)*(3s^2 - 2s^3)
 
-        grip = 0;
+    blend = 3*s.^2 - 2*s.^3;
 
-        if segment == 2
+    qTrajectory = zeros(samplesPerSegment,3);
 
-            % Close gripper near the cube
+    velocity = zeros(samplesPerSegment,3);
 
-            grip = smoothStep(max(0,(s-0.70)/0.30));
+    acceleration = zeros(samplesPerSegment,3);
 
-        elseif segment == 3 || segment == 4
+    for j = 1:3
 
-            grip = 1;
+        delta = qEnd(j)-qStart(j);
 
-        elseif segment == 5
+        qTrajectory(:,j) = ...
+            qStart(j)+delta*blend';
 
-            % Open gripper near the destination
+        velocity(:,j) = ...
+            delta*(6*s.*(1-s)/duration)';
 
-            grip = 1-smoothStep(max(0,(s-0.70)/0.30));
+        acceleration(:,j) = ...
+            delta*(6-12*s)'/(duration^2);
+    end
+
+    % Save trajectory data without duplicate samples
+
+    if segment == 1
+        firstSample = 1;
+    else
+        firstSample = 2;
+    end
+
+    totalTime = [totalTime; ...
+        (timeOffset+t(firstSample:end))'];
+
+    allAngles = [allAngles; ...
+        qTrajectory(firstSample:end,:)];
+
+    allVelocity = [allVelocity; ...
+        velocity(firstSample:end,:)];
+
+    allAcceleration = [allAcceleration; ...
+        acceleration(firstSample:end,:)];
+
+    %% ANIMATION LOOP
+
+    for n = 1:samplesPerSegment
+
+        q = qTrajectory(n,:);
+
+        [A,B,C,D] = robotPoints(q,DH,L3);
+
+        % Ground clearance check
+
+        minHeight = min([A(3),B(3),C(3),D(3)]);
+
+        if minHeight < -1e-8
+            error('Robot moved below the ground plane.');
+        end
+
+        % Update first link
+
+        set(link1, ...
+            'XData',[A(1) B(1)], ...
+            'YData',[A(2) B(2)], ...
+            'ZData',[A(3) B(3)]);
+
+        % Update second link
+
+        set(link2, ...
+            'XData',[B(1) C(1)], ...
+            'YData',[B(2) C(2)], ...
+            'ZData',[B(3) C(3)]);
+
+        % Update third link
+
+        set(link3, ...
+            'XData',[C(1) D(1)], ...
+            'YData',[C(2) D(2)], ...
+            'ZData',[C(3) D(3)]);
+
+        % Update joints
+
+        set(joints, ...
+            'XData',[A(1) B(1) C(1) D(1)], ...
+            'YData',[A(2) B(2) C(2) D(2)], ...
+            'ZData',[A(3) B(3) C(3) D(3)]);
+
+        %% GRIPPER OPERATION
+
+        if segment <= 2
+
+            opening = 0.04;       % Gripper open
+
+        elseif segment <= 5
+
+            opening = 0.012;      % Gripper closed
+
+        else
+
+            opening = 0.04;       % Gripper open
 
         end
 
-        fingerSpacing = openSpacing ...
-            +(closedSpacing-openSpacing)*grip;
+        updateGripper(finger1,finger2,D,q,opening);
 
-        %% CUBE POSITION
+        %% CUBE MOVEMENT
+
+        % Segment 3: lift cube
+        % Segment 4: transport cube
+        % Segment 5: lower cube at placement position
+        % Segment 6: release cube
 
         if segment >= 3 && segment <= 5
 
-            % Cube follows gripper
+            cubeCenter = D-[0 0 0.055];
 
-            cubeCenter = p4-[0 0 cubeSize/2];
+            updateCube(cubeHandle,cubeCenter,cubeSize);
 
-        elseif segment <= 2
+        elseif segment >= 6
 
-            % Cube remains at pickup
-
-            cubeCenter = [pick(1),pick(2),cubeSize/2];
-
-        else
-
-            % Cube stays at destination
-
-            cubeCenter = [place(1),place(2),cubeSize/2];
-
+            updateCube(cubeHandle, ...
+                [placePosition(1), ...
+                 placePosition(2), ...
+                 cubeSize/2],cubeSize);
         end
 
-        %% UPDATE ORANGE LINK
+        drawnow;
 
-        updateCylinder(hLink(1), ...
-            P(2,:),P(3,:),0.035);
-
-        %% UPDATE GREEN LINK
-
-        updateCylinder(hLink(2), ...
-            P(3,:),P(4,:),0.032);
-
-        %% UPDATE BLUE LINK
-
-        updateCylinder(hLink(3), ...
-            P(4,:),P(5,:),0.030);
-
-        %% UPDATE SPHERICAL JOINTS
-
-        for k = 1:4
-
-            updateSphere(hJoint(k), ...
-                P(k+1,:),jointRadius,sx,sy,sz);
-
-        end
-
-        %% UPDATE GRIPPER
-
-        t1 = q(1);
-
-        lateral = [-sin(t1),cos(t1),0];
-
-        f1 = p4+fingerSpacing*lateral;
-
-        f2 = p4-fingerSpacing*lateral;
-
-        f1end = f1+[0 0 -0.07];
-
-        f2end = f2+[0 0 -0.07];
-
-        updateCylinder(hFinger1, ...
-            f1,f1end,0.009);
-
-        updateCylinder(hFinger2, ...
-            f2,f2end,0.009);
-
-        updateCylinder(hBridge, ...
-            f1,f2,0.009);
-
-        %% UPDATE CUBE
-
-        set(hCube,"Vertices", ...
-            cubeVertices(cubeCenter,cubeSize));
-
-        %% OPERATION STATUS
-
-        if segment == 1
-            operation = "MOVING FROM HOME";
-
-        elseif segment == 2
-            operation = "APPROACHING AND GRASPING";
-
-        elseif segment == 3
-            operation = "LIFTING CUBE";
-
-        elseif segment == 4
-            operation = "TRANSPORTING CUBE";
-
-        elseif segment == 5
-            operation = "PLACING CUBE";
-
-        elseif segment == 6
-            operation = "RETREATING";
-
-        else
-            operation = "RETURNING HOME";
-
-        end
-
-        %% LIVE JOINT INFORMATION
-
-        title(ax,{ ...
-            "3 DOF ROBOTIC MANIPULATOR", ...
-            sprintf("%s | J1: %.1f deg | J2: %.1f deg | J3: %.1f deg", ...
-            operation, ...
-            rad2deg(q(1)), ...
-            rad2deg(q(2)), ...
-            rad2deg(q(3)))});
-
-        %% MAINTAIN TIMING
-
-        targetTime = elapsedBefore ...
-            +(j-1)/(samples-1)*segmentDurations(segment);
-
-        drawnow limitrate;
-
-        remaining = targetTime-toc(animationClock);
-
-        if remaining > 0
-            pause(remaining);
-        end
+        pause(0.01);
 
     end
 
-    elapsedBefore = elapsedBefore+segmentDurations(segment);
+    timeOffset = timeOffset+duration;
+
+    fprintf('%s completed.\n',targetNames{segment+1});
 
 end
 
-%% 17. FINAL RESULT
+%% 13. FINAL CUBE POSITION
 
-actualTime = toc(animationClock);
+finalCubePosition = [
+    placePosition(1), ...
+    placePosition(2), ...
+    cubeSize/2
+];
 
-title(ax, ...
-    "3 DOF ROBOT - PICK AND PLACE COMPLETED");
+updateCube(cubeHandle,finalCubePosition,cubeSize);
 
-disp("==================================");
-disp("PICK AND PLACE COMPLETED!");
-disp("CUBE PLACED SUCCESSFULLY!");
-disp("ROBOT RETURNED TO HOME!");
-fprintf("TARGET DURATION: %.2f seconds\n",totalDuration);
-fprintf("ACTUAL DURATION: %.2f seconds\n",actualTime);
-disp("==================================");
+fprintf('\nPICK AND PLACE COMPLETED!\n');
+fprintf('CUBE PLACED SUCCESSFULLY!\n');
+fprintf('ROBOT RETURNED TO HOME!\n');
 
-%% ==========================================
-% LOCAL FUNCTIONS
-%% ==========================================
+fprintf('\nTarget duration: 9.00 seconds\n');
+fprintf('Planned trajectory duration: %.2f seconds\n', ...
+    sum(segmentDuration));
 
-function q = solveIK(target,L1,B,H)
+%% 14. JOINT POSITION GRAPH
+
+figure('Name','Joint Position Analysis','Color','w');
+
+plot(totalTime,rad2deg(allAngles),'LineWidth',1.6);
+
+grid on;
+
+xlabel('Time (s)');
+ylabel('Angle (degrees)');
+
+title('Joint Position Trajectories');
+
+legend('Joint 1','Joint 2','Joint 3','Location','best');
+
+%% 15. JOINT VELOCITY GRAPH
+
+figure('Name','Joint Velocity Analysis','Color','w');
+
+plot(totalTime,rad2deg(allVelocity),'LineWidth',1.6);
+
+grid on;
+
+xlabel('Time (s)');
+ylabel('Velocity (degrees/s)');
+
+title('Joint Velocity Profiles');
+
+legend('Joint 1','Joint 2','Joint 3','Location','best');
+
+%% 16. JOINT ACCELERATION GRAPH
+
+figure('Name','Joint Acceleration Analysis','Color','w');
+
+plot(totalTime,rad2deg(allAcceleration),'LineWidth',1.6);
+
+grid on;
+
+xlabel('Time (s)');
+ylabel('Acceleration (degrees/s^2)');
+
+title('Joint Acceleration Profiles');
+
+legend('Joint 1','Joint 2','Joint 3','Location','best');
+
+%% 17. FINAL ACCURACY REPORT
+
+fprintf('\n============================================\n');
+fprintf('          FINAL ACCURACY REPORT\n');
+fprintf('============================================\n');
+
+maxError = 0;
+
+for k = 1:size(targets,1)
+
+    calculated = forwardKinematics( ...
+        jointTargets(k,:),DH,L3);
+
+    err = norm(calculated-targets(k,:))*1000;
+
+    maxError = max(maxError,err);
+
+    fprintf('%s error = %.6f mm\n',targetNames{k},err);
+
+end
+
+fprintf('\nMaximum end-effector error = %.6f mm\n',maxError);
+
+if maxError <= positionTolerance
+
+    fprintf('ACCURACY REQUIREMENT: PASSED\n');
+
+else
+
+    fprintf('ACCURACY REQUIREMENT: NOT PASSED\n');
+
+end
+
+%% 18. PROJECT SUMMARY
+
+fprintf('\n============================================\n');
+fprintf('             PROJECT SUMMARY\n');
+fprintf('============================================\n');
+
+fprintf('Degrees of freedom       : 3\n');
+fprintf('D-H modelling            : Completed\n');
+fprintf('Forward kinematics       : Completed\n');
+fprintf('Inverse kinematics       : Completed\n');
+fprintf('Cubic trajectory         : Completed\n');
+fprintf('Pick and place           : Completed\n');
+fprintf('Return to home           : Completed\n');
+fprintf('Position accuracy check  : Completed\n');
+fprintf('Trajectory graphs        : Generated\n');
+
+fprintf('\nSIMULATION FINISHED!\n');
+
+%% =========================================================
+%                  LOCAL FUNCTIONS
+%% =========================================================
+
+function A = dhMatrix(theta,d,a,alpha)
+
+    A = [
+        cos(theta), -sin(theta)*cos(alpha), ...
+        sin(theta)*sin(alpha), a*cos(theta);
+
+        sin(theta), cos(theta)*cos(alpha), ...
+        -cos(theta)*sin(alpha), a*sin(theta);
+
+        0, sin(alpha), cos(alpha), d;
+
+        0, 0, 0, 1
+    ];
+
+end
+
+function T = transformationMatrix(q,DH,L3)
+
+    T = eye(4);
+
+    for i = 1:3
+
+        theta = q(i)+DH(i,1);
+
+        d = DH(i,2);
+
+        a = DH(i,3);
+
+        alpha = DH(i,4);
+
+        A = dhMatrix(theta,d,a,alpha);
+
+        T = T*A;
+
+    end
+
+    % Fixed tool extension
+
+    Tool = [
+        1 0 0 L3;
+        0 1 0 0;
+        0 0 1 0;
+        0 0 0 1
+    ];
+
+    T = T*Tool;
+
+end
+
+function position = forwardKinematics(q,DH,L3)
+
+    T = transformationMatrix(q,DH,L3);
+
+    position = T(1:3,4)';
+
+end
+
+function q = solveIK(target,H,L1,L2,L3)
+
+    % Analytical inverse kinematics
+    %
+    % Effective second link = L2 + L3
+    %
+    % q1 = base rotation
+    % q2 = shoulder angle
+    % q3 = elbow angle
 
     x = target(1);
+
     y = target(2);
+
     z = target(3);
-
-    % Base rotation
-
-    theta1 = atan2(y,x);
-
-    % Planar distance
 
     r = sqrt(x^2+y^2);
 
-    zr = z-H;
+    dz = z-H;
 
-    % Inverse kinematics
+    B = L2+L3;
 
-    c3 = (r^2+zr^2-L1^2-B^2)/(2*L1*B);
+    c3 = (r^2+dz^2-L1^2-B^2)/(2*L1*B);
 
-    if abs(c3)>1+1e-10
-        error("Target outside robot workspace!");
+    if abs(c3)>1
+
+        error('Target is outside the robot workspace.');
+
     end
+
+    % Protect against small floating-point errors
 
     c3 = max(-1,min(1,c3));
 
-    % ELBOW-UP CONFIGURATION
+    % Elbow configuration selected to keep the arm
+    % above the ground for the chosen target positions.
 
-    theta3 = -acos(c3);
+    q3 = -acos(c3);
 
-    theta2 = atan2(zr,r) ...
-        -atan2(B*sin(theta3), ...
-        L1+B*cos(theta3));
+    q2 = atan2(dz,r) - ...
+        atan2(B*sin(q3),L1+B*cos(q3));
 
-    q = [theta1 theta2 theta3];
+    q1 = atan2(y,x);
+
+    q = [q1 q2 q3];
 
 end
 
-function P = jointPositions(q,L1,L2,L3,H)
+function [P0,P1,P2,P3] = robotPoints(q,DH,L3)
 
-    t1 = q(1);
-    t2 = q(2);
-    t3 = q(3);
+    P0 = [0 0 0];
 
-    p0 = [0 0 0];
+    T = eye(4);
 
-    p1 = [0 0 H];
+    % First transformation
 
-    p2 = [
-        L1*cos(t1)*cos(t2), ...
-        L1*sin(t1)*cos(t2), ...
-        H+L1*sin(t2)
+    A1 = dhMatrix( ...
+        q(1)+DH(1,1), ...
+        DH(1,2), ...
+        DH(1,3), ...
+        DH(1,4));
+
+    T = T*A1;
+
+    P1 = T(1:3,4)';
+
+    % Second transformation
+
+    A2 = dhMatrix( ...
+        q(2)+DH(2,1), ...
+        DH(2,2), ...
+        DH(2,3), ...
+        DH(2,4));
+
+    T = T*A2;
+
+    P2 = T(1:3,4)';
+
+    % Third transformation
+
+    A3 = dhMatrix( ...
+        q(3)+DH(3,1), ...
+        DH(3,2), ...
+        DH(3,3), ...
+        DH(3,4));
+
+    T = T*A3;
+
+    % Tool extension
+
+    Tool = [
+        1 0 0 L3;
+        0 1 0 0;
+        0 0 1 0;
+        0 0 0 1
     ];
 
-    p3 = [
-        p2(1)+L2*cos(t1)*cos(t2+t3), ...
-        p2(2)+L2*sin(t1)*cos(t2+t3), ...
-        p2(3)+L2*sin(t2+t3)
-    ];
+    T = T*Tool;
 
-    p4 = [
-        p3(1)+L3*cos(t1)*cos(t2+t3), ...
-        p3(2)+L3*sin(t1)*cos(t2+t3), ...
-        p3(3)+L3*sin(t2+t3)
-    ];
-
-    P = [p0;p1;p2;p3;p4];
+    P3 = T(1:3,4)';
 
 end
 
-function h = createCylinderBetween(ax,p1,p2,radius,color)
+function h = drawCube(center,side)
 
-    [X,Y,Z] = cylinderData(p1,p2,radius);
+    [V,F] = cubeGeometry(center,side);
 
-    h = surf(ax,X,Y,Z, ...
-        "FaceColor",color, ...
-        "EdgeColor","none");
-
-end
-
-function updateCylinder(h,p1,p2,radius)
-
-    [X,Y,Z] = cylinderData(p1,p2,radius);
-
-    set(h, ...
-        "XData",X, ...
-        "YData",Y, ...
-        "ZData",Z);
+    h = patch( ...
+        'Vertices',V, ...
+        'Faces',F, ...
+        'FaceColor',[0.9 0.1 0.1], ...
+        'EdgeColor','k', ...
+        'LineWidth',1.2);
 
 end
 
-function [X,Y,Z] = cylinderData(p1,p2,radius)
+function updateCube(h,center,side)
 
-    v = p2-p1;
+    [V,~] = cubeGeometry(center,side);
 
-    len = norm(v);
-
-    if len < 1e-10
-        len = 1e-10;
-    end
-
-    v = v/len;
-
-    ref = [0 0 1];
-
-    if abs(dot(v,ref))>0.95
-        ref = [0 1 0];
-    end
-
-    u = cross(v,ref);
-
-    u = u/norm(u);
-
-    w = cross(v,u);
-
-    [xc,yc,zc] = cylinder(radius,24);
-
-    zc = zc*len;
-
-    X = p1(1)+u(1)*xc+w(1)*yc+v(1)*zc;
-
-    Y = p1(2)+u(2)*xc+w(2)*yc+v(2)*zc;
-
-    Z = p1(3)+u(3)*xc+w(3)*yc+v(3)*zc;
+    set(h,'Vertices',V);
 
 end
 
-function updateSphere(h,c,r,sx,sy,sz)
+function [V,F] = cubeGeometry(center,side)
 
-    set(h, ...
-        "XData",c(1)+r*sx, ...
-        "YData",c(2)+r*sy, ...
-        "ZData",c(3)+r*sz);
-
-end
-
-function V = cubeVertices(center,side)
-
-    h = side/2;
+    a = side/2;
 
     V = [
-        -h -h -h;
-         h -h -h;
-         h  h -h;
-        -h  h -h;
-        -h -h  h;
-         h -h  h;
-         h  h  h;
-        -h  h  h
+        -a -a -a;
+         a -a -a;
+         a  a -a;
+        -a  a -a;
+        -a -a  a;
+         a -a  a;
+         a  a  a;
+        -a  a  a
     ];
 
     V = V+center;
 
+    F = [
+        1 2 3 4;
+        5 6 7 8;
+        1 2 6 5;
+        2 3 7 6;
+        3 4 8 7;
+        4 1 5 8
+    ];
+
 end
 
-function y = smoothStep(x)
+function [f1,f2] = drawGripper(P,q,opening)
 
-    x = max(0,min(1,x));
+    [p1,p2] = gripperPoints(P,q,opening);
 
-    y = 3*x^2-2*x^3;
+    f1 = plot3( ...
+        [P(1) p1(1)], ...
+        [P(2) p1(2)], ...
+        [P(3) p1(3)], ...
+        'k','LineWidth',5);
+
+    f2 = plot3( ...
+        [P(1) p2(1)], ...
+        [P(2) p2(2)], ...
+        [P(3) p2(3)], ...
+        'k','LineWidth',5);
+
+end
+
+function updateGripper(f1,f2,P,q,opening)
+
+    [p1,p2] = gripperPoints(P,q,opening);
+
+    set(f1, ...
+        'XData',[P(1) p1(1)], ...
+        'YData',[P(2) p1(2)], ...
+        'ZData',[P(3) p1(3)]);
+
+    set(f2, ...
+        'XData',[P(1) p2(1)], ...
+        'YData',[P(2) p2(2)], ...
+        'ZData',[P(3) p2(3)]);
+
+end
+
+function [p1,p2] = gripperPoints(P,q,opening)
+
+    q1 = q(1);
+
+    sideVector = [-sin(q1),cos(q1),0];
+
+    p1 = P+opening*sideVector+[0 0 -0.05];
+
+    p2 = P-opening*sideVector+[0 0 -0.05];
 
 end
